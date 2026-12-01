@@ -345,6 +345,7 @@
     td {
       position: sticky;
       top: 0;
+      height: 48px;
       z-index: 6;
       background-color: var(--background);
       border-block: 1px solid var(--border);
@@ -755,6 +756,46 @@
     align-items: center;
     overflow: visible;
     color: var(--text-secondary);
+  }
+}
+
+.page-leaderboard .layout .blur.bottom {
+  display: none;
+}
+
+@supports (-webkit-touch-callout: none) {
+  .layout:has(.data-table) {
+    height: auto;
+    min-height: 100dvh;
+    padding: 0;
+
+    > .navbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: calc(48px + var(--bar));
+      padding: 24px;
+      background-color: var(--background);
+    }
+
+    .viewport {
+      position: static;
+    }
+
+    .content {
+      height: auto;
+      overflow: visible;
+    }
+
+    .content > .blur.top,
+    .data-table .header td {
+      top: calc(var(--top) + 24px);
+    }
+
+    .content > .blur.bottom {
+      bottom: 24px;
+    }
   }
 }
 
