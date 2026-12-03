@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+};
 
 use jiff::{Timestamp, civil::Date};
 
@@ -27,6 +30,21 @@ pub struct HeartbeatInput {
     pub os: Option<String>,
     pub file: Option<String>,
     pub branch: Option<String>,
+}
+
+#[derive(Default)]
+pub struct ImportedRange(Mutex<Option<(Timestamp, Timestamp)>>);
+
+impl ImportedRange {
+    fn include(&self, timestamp: Timestamp) {
+        let mut range = self.0.lock().unwrap();
+        let (from, to) = range.unwrap_or((timestamp, timestamp));
+        *range = Some((from.min(timestamp), to.max(timestamp)));
+    }
+
+    pub fn get(&self) -> Option<(Timestamp, Timestamp)> {
+        *self.0.lock().unwrap()
+    }
 }
 
 async fn insert_rows(rows: &[HeartbeatInput]) -> sqlx::Result<u64> {
@@ -136,6 +154,7 @@ async fn insert_new_heartbeats(
     user_id: &str,
     date: Date,
     heartbeats: &[HeartbeatInput],
+    range: &ImportedRange,
 ) -> sqlx::Result<()> {
     let (start, end) = day_bounds(date);
     let existing: Vec<(i64, Option<String>)> = sqlx::query_as(
@@ -167,11 +186,18 @@ async fn insert_new_heartbeats(
             h
         })
         .collect();
+    for h in &fresh {
+        range.include(h.timestamp);
+    }
     insert_rows(&fresh).await?;
     Ok(())
 }
 
-pub async fn process_heartbeats_by_date(user_id: &str, heartbeats: Vec<HeartbeatInput>) {
+pub async fn process_heartbeats_by_date(
+    user_id: &str,
+    heartbeats: Vec<HeartbeatInput>,
+    range: &ImportedRange,
+) {
     let mut by_date: BTreeMap<Date, Vec<HeartbeatInput>> = BTreeMap::new();
     let earliest = Timestamp::from_second(EARLIEST_TIMESTAMP_SECONDS).unwrap_or(Timestamp::MIN);
     let latest = Timestamp::now()
@@ -187,7 +213,7 @@ pub async fn process_heartbeats_by_date(user_id: &str, heartbeats: Vec<Heartbeat
             .push(h);
     }
     for (date, items) in by_date {
-        if let Err(error) = insert_new_heartbeats(user_id, date, &items).await {
+        if let Err(error) = insert_new_heartbeats(user_id, date, &items, range).await {
             tracing::error!(%error, %date, "failed to save imported heartbeats");
         }
     }
@@ -196,6 +222,17 @@ pub async fn process_heartbeats_by_date(user_id: &str, heartbeats: Vec<Heartbeat
 pub async fn finalize_import(user_id: &str) {
     let result = async {
         recompute_user_seconds(user_id).await?;
+        refresh_aggregates().await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::error!(%error, user_id, "failed to finalize import");
+    }
+}
+
+pub async fn finalize_range(user_id: &str, from: Timestamp, to: Timestamp) {
+    let result = async {
+        recompute_seconds(user_id, from, to).await?;
         refresh_aggregates().await
     }
     .await;

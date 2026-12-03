@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::Date};
 use serde::Deserialize;
 
 use super::{
-    heartbeats::{HeartbeatInput, process_heartbeats_by_date},
+    heartbeats::{HeartbeatInput, ImportedRange, process_heartbeats_by_date},
     import_queue::{ImportStatus, Update, update_job},
     url_policy::{fetch_external_instance, pinned_client},
     wakatime::{basename, parse_user_agent},
@@ -124,6 +124,7 @@ pub async fn handle_wakapi_sequential_import(
     by_date: BTreeMap<String, Vec<HeartbeatInput>>,
     user_id: &str,
     job_id: &str,
+    range: &ImportedRange,
 ) -> topcoat::Result<i64> {
     tracing::info!(
         "[wakapi] Processing {} days of data sequentially",
@@ -136,7 +137,7 @@ pub async fn handle_wakapi_sequential_import(
     );
     for (i, (_, heartbeats)) in by_date.into_iter().enumerate() {
         if !heartbeats.is_empty() {
-            process_heartbeats_by_date(user_id, heartbeats).await;
+            process_heartbeats_by_date(user_id, heartbeats, range).await;
         }
         update_job(
             job_id,

@@ -19,7 +19,7 @@ use serde::{
 };
 
 use super::{
-    heartbeats::{HeartbeatInput, process_heartbeats_by_date},
+    heartbeats::{HeartbeatInput, ImportedRange, process_heartbeats_by_date},
     import_queue::{ImportStatus, Update, update_job},
     url_policy::download_limited,
 };
@@ -339,6 +339,7 @@ pub async fn import_stream(
     agents: HashMap<String, WakatimeUserAgent>,
     user_id: &str,
     job_id: &str,
+    range: &ImportedRange,
 ) -> Result<i64, String> {
     let read = Arc::new(AtomicU64::new(0));
     let size = source.size.max(1);
@@ -366,7 +367,7 @@ pub async fn import_stream(
                 .iter()
                 .map(|h| map_heartbeat(h, agents, user_id, plugin.as_deref()))
                 .collect();
-            process_heartbeats_by_date(user_id, rows).await;
+            process_heartbeats_by_date(user_id, rows, range).await;
             done.fetch_add(1, Ordering::Relaxed);
             let percent = (read.load(Ordering::Relaxed) * 100 / size).min(99) as i64;
             update_job(
@@ -385,6 +386,7 @@ pub async fn handle_wakatime_import(
     api_key: &str,
     user_id: &str,
     job_id: &str,
+    range: &ImportedRange,
 ) -> topcoat::Result<i64> {
     tracing::info!("[wakatime] Starting WakaTime API import for user {user_id}");
     let client = reqwest::Client::new();
@@ -404,7 +406,7 @@ pub async fn handle_wakatime_import(
         reader: Box::new(std::io::Cursor::new(bytes)),
         cleanup: None,
     };
-    let total = import_stream(source, agents, user_id, job_id)
+    let total = import_stream(source, agents, user_id, job_id, range)
         .await
         .map_err(err)?;
 

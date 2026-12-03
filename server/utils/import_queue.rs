@@ -10,7 +10,7 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 
 use super::{
-    heartbeats::finalize_import,
+    heartbeats::{ImportedRange, finalize_range},
     wakapi::{handle_wakapi_sequential_import, prepare_wakapi_data},
     wakatime::{ExportSource, handle_wakatime_import, import_stream},
 };
@@ -408,23 +408,28 @@ fn spawn_job(id: String, user_id: String, data: JobData) -> String {
     job_id
 }
 
-async fn process_job(id: &str, user_id: &str, data: JobData) -> Result<(), String> {
-    let imported = match data {
+async fn run_import(
+    id: &str,
+    user_id: &str,
+    data: JobData,
+    range: &ImportedRange,
+) -> Result<i64, String> {
+    match data {
         JobData::WakatimeApi { api_key } => {
             with_job(id, |j| j.status = ImportStatus::Processing);
             update_job(id, Update::status(ImportStatus::Processing));
-            handle_wakatime_import(&api_key, user_id, id)
+            handle_wakatime_import(&api_key, user_id, id, range)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
         }
         JobData::WakatimeFile { source } => {
             update_job(id, Update::status(ImportStatus::Processing));
             let cleanup = source.cleanup.clone();
-            let result = import_stream(source, HashMap::new(), user_id, id).await;
+            let result = import_stream(source, HashMap::new(), user_id, id, range).await;
             if let Some(dir) = cleanup {
                 let _ = std::fs::remove_dir_all(dir);
             }
-            result?
+            result
         }
         JobData::Wakapi {
             api_key,
@@ -434,12 +439,20 @@ async fn process_job(id: &str, user_id: &str, data: JobData) -> Result<(), Strin
             let by_date = prepare_wakapi_data(&api_key, &instance_url, user_id, id)
                 .await
                 .map_err(|e| e.to_string())?;
-            handle_wakapi_sequential_import(by_date, user_id, id)
+            handle_wakapi_sequential_import(by_date, user_id, id, range)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
         }
-    };
-    finalize_import(user_id).await;
+    }
+}
+
+async fn process_job(id: &str, user_id: &str, data: JobData) -> Result<(), String> {
+    let range = ImportedRange::default();
+    let result = run_import(id, user_id, data, &range).await;
+    if let Some((from, to)) = range.get() {
+        finalize_range(user_id, from, to).await;
+    }
+    let imported = result?;
     if with_job(id, |j| j.status != ImportStatus::Failed).unwrap_or(false) {
         update_job(id, Update::completed(Some(imported)));
     }
