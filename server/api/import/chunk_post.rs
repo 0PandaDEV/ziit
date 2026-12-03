@@ -95,12 +95,21 @@ pub async fn chunk(cx: &Cx, mut form: Multipart) -> Result<Response> {
         ));
     }
 
-    let existing = with_job(&file_id, |j| j.user_id == user.id);
-    if existing == Some(false) {
+    let existing = with_job(&file_id, |j| {
+        (j.user_id == user.id, j.status == ImportStatus::Uploading)
+    });
+    if matches!(existing, Some((false, _))) {
         return Err(fail(
             404,
             format!("Job not found for file ID {file_id}"),
             Some("Import job not found."),
+        ));
+    }
+    if matches!(existing, Some((true, false))) {
+        return Err(fail(
+            409,
+            format!("File ID {file_id} no longer accepts chunks"),
+            Some("This upload was already processed."),
         ));
     }
     let dir = chunks_dir(&user.id, &file_id);
@@ -130,6 +139,7 @@ pub async fn chunk(cx: &Cx, mut form: Multipart) -> Result<Response> {
             ));
         }
         let mut job = ImportJob::new(&file_id, &user.id, ImportMethod::WakatimeFile, file_name);
+        job.status = ImportStatus::Uploading;
         job.total_size = Some(file_size);
         job.uploaded_size = Some(0);
         job.file_id = Some(file_id.clone());

@@ -7,31 +7,18 @@ use topcoat::{
     router::{content::Json, response::Response, route},
 };
 
-use super::{assert_import_capacity, assert_safe_file_id, chunks_dir, open_chunks};
+use super::{assert_safe_file_id, busy_error, chunks_dir, open_chunks};
 use crate::server::utils::{
     auth::is_uuid,
     http_util::{auth_user, json},
     import_queue::{
         ImportStatus, Update, queue_wakapi_import, queue_wakatime_api_import,
-        queue_wakatime_file_import, remove_user_jobs, update_job, with_job,
+        queue_wakatime_file_import, remove_idle_user_jobs, start_upload, update_job, with_job,
     },
     logging::fail,
 };
 
 async fn process_file_in_background(file_id: String, user_id: String) {
-    let owned = with_job(&file_id, |j| {
-        j.user_id == user_id
-            && j.file_id.as_deref() == Some(&file_id)
-            && matches!(j.status, ImportStatus::Uploading)
-    })
-    .unwrap_or(false);
-    if !owned {
-        tracing::info!(
-            "Error during background processing for user {user_id}: job not found for file ID {file_id}"
-        );
-        return;
-    }
-    update_job(&file_id, Update::status(ImportStatus::Processing));
     let dir = chunks_dir(&user_id, &file_id);
     match open_chunks(&dir) {
         Ok(source) => {
@@ -54,7 +41,7 @@ pub async fn import(cx: &Cx, Json(body): Json<Value>) -> Result<Response> {
         .unwrap_or(false);
 
     if !process_chunks {
-        remove_user_jobs(&user.id);
+        remove_idle_user_jobs(&user.id);
     }
 
     if process_chunks && let Some(file_id) = body.get("fileId").and_then(Value::as_str) {
@@ -66,8 +53,15 @@ pub async fn import(cx: &Cx, Json(body): Json<Value>) -> Result<Response> {
                 Some("Import job not found."),
             ));
         }
-        assert_import_capacity()?;
+        if !start_upload(file_id, &user.id).map_err(busy_error)? {
+            return Err(fail(
+                409,
+                format!("File ID {file_id} is not awaiting processing"),
+                Some("This upload was already processed."),
+            ));
+        }
         tracing::info!("Processing chunks request");
+        update_job(file_id, Update::status(ImportStatus::Processing));
         tokio::spawn(process_file_in_background(
             file_id.to_string(),
             user.id.clone(),
@@ -109,7 +103,7 @@ pub async fn import(cx: &Cx, Json(body): Json<Value>) -> Result<Response> {
                     )
                 })?;
             tracing::info!("Received WakAPI import request");
-            let job_id = queue_wakapi_import(key, url, &user.id);
+            let job_id = queue_wakapi_import(key, url, &user.id).map_err(busy_error)?;
             Ok(json(
                 &json!({ "success": true, "jobId": job_id, "message": "WakAPI import has been queued for processing" }),
             ))
@@ -129,7 +123,7 @@ pub async fn import(cx: &Cx, Json(body): Json<Value>) -> Result<Response> {
                 ));
             }
             tracing::info!("Received WakaTime API import request");
-            let job_id = queue_wakatime_api_import(key, &user.id);
+            let job_id = queue_wakatime_api_import(key, &user.id).map_err(busy_error)?;
             Ok(json(
                 &json!({ "success": true, "jobId": job_id, "message": "WakaTime API import has been queued for processing" }),
             ))

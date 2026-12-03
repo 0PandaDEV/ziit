@@ -16,6 +16,7 @@ use super::{
 };
 
 const WORKER_COUNT: usize = 10;
+const MAX_FILE_IMPORTS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ImportStatus {
@@ -104,6 +105,13 @@ pub struct ImportJob {
 }
 
 impl ImportJob {
+    fn is_running(&self) -> bool {
+        !matches!(
+            self.status,
+            ImportStatus::Uploading | ImportStatus::Completed | ImportStatus::Failed
+        )
+    }
+
     pub fn new(id: &str, user_id: &str, kind: ImportMethod, file_name: String) -> Self {
         Self {
             id: id.to_string(),
@@ -251,26 +259,80 @@ pub fn insert_job(job: ImportJob) {
     JOBS.lock().unwrap().insert(job.id.clone(), job);
 }
 
-pub fn remove_user_jobs(user_id: &str) {
-    JOBS.lock().unwrap().retain(|_, job| job.user_id != user_id);
+pub fn remove_idle_user_jobs(user_id: &str) {
+    JOBS.lock()
+        .unwrap()
+        .retain(|_, job| job.user_id != user_id || job.is_running());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    User,
+    Server,
+}
+
+fn check_slot(
+    jobs: &HashMap<String, ImportJob>,
+    user_id: &str,
+    kind: Option<ImportMethod>,
+) -> Result<(), Busy> {
+    let mut running = jobs.values().filter(|j| j.is_running());
+    if running.clone().any(|j| j.user_id == user_id) {
+        return Err(Busy::User);
+    }
+    let file = Some(ImportMethod::WakatimeFile);
+    if kind == file && running.by_ref().filter(|j| j.kind == file).count() >= MAX_FILE_IMPORTS {
+        return Err(Busy::Server);
+    }
+    Ok(())
+}
+
+pub struct Reservation(Option<String>);
+
+impl Reservation {
+    pub fn commit(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(id) = self.0.take() {
+            JOBS.lock().unwrap().remove(&id);
+        }
+    }
+}
+
+pub fn reserve_job(job: ImportJob) -> Result<Reservation, Busy> {
+    let mut jobs = JOBS.lock().unwrap();
+    check_slot(&jobs, &job.user_id, job.kind)?;
+    let id = job.id.clone();
+    jobs.insert(id.clone(), job);
+    Ok(Reservation(Some(id)))
+}
+
+pub fn start_upload(file_id: &str, user_id: &str) -> Result<bool, Busy> {
+    let mut jobs = JOBS.lock().unwrap();
+    let Some(kind) = jobs
+        .get(file_id)
+        .filter(|j| {
+            j.user_id == user_id
+                && j.file_id.as_deref() == Some(file_id)
+                && j.status == ImportStatus::Uploading
+        })
+        .map(|j| j.kind)
+    else {
+        return Ok(false);
+    };
+    check_slot(&jobs, user_id, kind)?;
+    if let Some(job) = jobs.get_mut(file_id) {
+        job.status = ImportStatus::Processing;
+    }
+    Ok(true)
 }
 
 pub fn with_job<R>(id: &str, f: impl FnOnce(&mut ImportJob) -> R) -> Option<R> {
     JOBS.lock().unwrap().get_mut(id).map(f)
-}
-
-pub fn active_file_imports() -> usize {
-    JOBS.lock()
-        .unwrap()
-        .values()
-        .filter(|j| {
-            j.kind == Some(ImportMethod::WakatimeFile)
-                && matches!(
-                    j.status,
-                    ImportStatus::Processing | ImportStatus::ProcessingHeartbeats
-                )
-        })
-        .count()
 }
 
 pub fn job_exists(id: &str) -> bool {
@@ -280,6 +342,9 @@ pub fn job_exists(id: &str) -> bool {
 pub fn update_job(id: &str, u: Update) {
     let mut jobs = JOBS.lock().unwrap();
     let Some(job) = jobs.get_mut(id) else { return };
+    if u.status == Some(ImportStatus::Uploading) && job.status != ImportStatus::Uploading {
+        return;
+    }
     let old_progress = job.progress;
     let old_processed = job.processed_count.unwrap_or(0);
     if let Some(c) = u.current {
@@ -459,26 +524,23 @@ async fn process_job(id: &str, user_id: &str, data: JobData) -> Result<(), Strin
     Ok(())
 }
 
-pub fn queue_wakatime_api_import(api_key: String, user_id: &str) -> String {
+pub fn queue_wakatime_api_import(api_key: String, user_id: &str) -> Result<String, Busy> {
     let id = uuid::Uuid::new_v4().to_string();
-    insert_job(ImportJob::new(
+    reserve_job(ImportJob::new(
         &id,
         user_id,
         ImportMethod::WakatimeApi,
         format!("WakaTime API Import {}", jiff::Timestamp::now()),
-    ));
-    spawn_job(id, user_id.to_string(), JobData::WakatimeApi { api_key })
+    ))?
+    .commit();
+    Ok(spawn_job(
+        id,
+        user_id.to_string(),
+        JobData::WakatimeApi { api_key },
+    ))
 }
 
 pub fn queue_wakatime_file_import(source: ExportSource, user_id: &str, job_id: &str) -> String {
-    if !job_exists(job_id) {
-        insert_job(ImportJob::new(
-            job_id,
-            user_id,
-            ImportMethod::WakatimeFile,
-            format!("WakaTime File Import {}", jiff::Timestamp::now()),
-        ));
-    }
     spawn_job(
         job_id.to_string(),
         user_id.to_string(),
@@ -486,20 +548,56 @@ pub fn queue_wakatime_file_import(source: ExportSource, user_id: &str, job_id: &
     )
 }
 
-pub fn queue_wakapi_import(api_key: String, instance_url: String, user_id: &str) -> String {
+pub fn queue_wakapi_import(
+    api_key: String,
+    instance_url: String,
+    user_id: &str,
+) -> Result<String, Busy> {
     let id = uuid::Uuid::new_v4().to_string();
-    insert_job(ImportJob::new(
+    reserve_job(ImportJob::new(
         &id,
         user_id,
         ImportMethod::Wakapi,
         format!("WakAPI Import {}", jiff::Timestamp::now()),
-    ));
-    spawn_job(
+    ))?
+    .commit();
+    Ok(spawn_job(
         id,
         user_id.to_string(),
         JobData::Wakapi {
             api_key,
             instance_url,
         },
-    )
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(id: &str, user: &str, kind: ImportMethod) -> ImportJob {
+        ImportJob::new(id, user, kind, "f".into())
+    }
+
+    #[test]
+    fn limits_running_imports() {
+        let file = ImportMethod::WakatimeFile;
+        let first = reserve_job(job("slot-1", "slot-a", file)).unwrap();
+        let again = reserve_job(job("slot-2", "slot-a", ImportMethod::Wakapi));
+        assert_eq!(again.err(), Some(Busy::User));
+        remove_idle_user_jobs("slot-a");
+        assert!(job_exists("slot-1"));
+        let _second = reserve_job(job("slot-3", "slot-b", file)).unwrap();
+        let third = reserve_job(job("slot-4", "slot-c", file));
+        assert_eq!(third.err(), Some(Busy::Server));
+        drop(first);
+        assert!(!job_exists("slot-1"));
+
+        let mut upload = job("slot-5", "slot-b", file);
+        upload.status = ImportStatus::Uploading;
+        upload.file_id = Some("slot-5".into());
+        insert_job(upload);
+        assert_eq!(start_upload("slot-5", "slot-b"), Err(Busy::User));
+        assert_eq!(start_upload("slot-5", "slot-c"), Ok(false));
+    }
 }

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::server::utils::{logging::fail, wakatime::ExportSource};
+use crate::server::utils::{import_queue::Busy, logging::fail, wakatime::ExportSource};
 
 pub fn assert_safe_file_id(file_id: &str) -> topcoat::Result<()> {
     let ok = !file_id.is_empty()
@@ -32,8 +32,6 @@ pub fn assert_safe_file_id(file_id: &str) -> topcoat::Result<()> {
 pub fn chunks_dir(user_id: &str, file_id: &str) -> PathBuf {
     chunks_root().join(user_id).join(file_id)
 }
-
-const MAX_FILE_IMPORTS: usize = 2;
 
 pub fn chunks_root() -> PathBuf {
     std::env::temp_dir().join("ziit-chunks")
@@ -92,15 +90,18 @@ pub fn clean_file_name(name: &str) -> String {
     }
 }
 
-pub fn assert_import_capacity() -> topcoat::Result<()> {
-    if crate::server::utils::import_queue::active_file_imports() >= MAX_FILE_IMPORTS {
-        return Err(fail(
-            429,
+pub fn busy_error(busy: Busy) -> topcoat::Error {
+    let (log, message) = match busy {
+        Busy::User => (
+            "User already has an import running",
+            "You already have an import running. Please wait for it to finish.",
+        ),
+        Busy::Server => (
             "Too many file imports are being processed",
-            Some("Too many imports in progress. Please try again in a few minutes."),
-        ));
-    }
-    Ok(())
+            "Too many imports in progress. Please try again in a few minutes.",
+        ),
+    };
+    fail(429, log, Some(message))
 }
 
 struct ChunkReader {
