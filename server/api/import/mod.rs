@@ -168,7 +168,10 @@ pub fn open_chunks(dir: &Path) -> Result<ExportSource, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::utils::wakatime::stream_export;
+    use crate::server::utils::{
+        heartbeats::ImportedRange,
+        wakatime::{import_stream, stream_export},
+    };
 
     const EXPORT: &str = r#"{"user":{"last_plugin":"vscode"},"range":{"start":0,"end":1},"days":[{"date":"2024-01-01","heartbeats":[{"time":1.0}]}]}"#;
 
@@ -253,5 +256,20 @@ mod tests {
         assert_eq!(clean_file_name("\n"), "upload");
         assert!(assert_safe_file_id("../etc").is_err());
         assert!(assert_safe_file_id("ok-id_1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn rejects_export_without_heartbeats() {
+        let source = ExportSource {
+            reader: Box::new(std::io::Cursor::new(
+                r#"{"days":[{"date":"2024-01-01"}]}"#.as_bytes(),
+            )),
+            size: 33,
+            cleanup: None,
+        };
+        let range = ImportedRange::default();
+        let result = import_stream(source, Default::default(), "u", "j", &range).await;
+        assert!(result.unwrap_err().starts_with("No heartbeats found"));
+        assert!(range.get().is_none());
     }
 }

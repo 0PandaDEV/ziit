@@ -26,6 +26,8 @@ use super::{
 
 const MAX_DUMP_SIZE: usize = 2 * 1024 * 1024 * 1024;
 const API: &str = "https://api.wakatime.com/api/v1";
+const NO_HEARTBEATS: &str =
+    "No heartbeats found. Use the WakaTime heartbeats export, not daily totals.";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WakatimeHeartbeat {
@@ -379,7 +381,10 @@ pub async fn import_stream(
     parser
         .await
         .map_err(|e| format!("Import parser crashed: {e}"))??;
-    Ok(done.load(Ordering::Relaxed))
+    match done.load(Ordering::Relaxed) {
+        0 => Err(NO_HEARTBEATS.into()),
+        days => Ok(days),
+    }
 }
 
 pub async fn handle_wakatime_import(
