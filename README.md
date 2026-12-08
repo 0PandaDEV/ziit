@@ -13,7 +13,7 @@
     <span>  •  </span>
     <a href="https://ziit.app/leaderboard">Leaderboard</a>
     <span>  •  </span>
-    <a href="https://discord.gg/Y7SbYphVw9">Discord</a>
+    <a href="https://discord.gg/8qUzCBydmC">Discord</a>
 </div>
 
 <br>
