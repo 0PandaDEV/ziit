@@ -25,7 +25,7 @@ pub fn error_message(code: &str) -> &'static str {
         "epilogue_auth_failed" => "Epilogue authentication failed",
         "link_failed" => "Account linking failed, please try again",
         "account_exists_use_password" => {
-            "An account with this email already exists. Log in with your password, then link GitHub from Settings."
+            "An account with this email already exists. Sign in the way you did before, then link GitHub from Settings."
         }
         "cancelled" => "Authentication was cancelled",
         "link_cancelled" => "Account linking was cancelled",

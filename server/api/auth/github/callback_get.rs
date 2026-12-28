@@ -97,7 +97,7 @@ async fn merge_link(user_id: &str, gh: &GithubUser) -> sqlx::Result<&'static str
 
 enum Login {
     Ok(Box<User>),
-    PasswordAccount,
+    AccountExists,
 }
 
 async fn login_or_create(gh: &GithubUser, email: &str) -> sqlx::Result<Login> {
@@ -115,12 +115,8 @@ async fn login_or_create(gh: &GithubUser, email: &str) -> sqlx::Result<Login> {
         .bind(&user.id)
         .fetch_one(&mut *tx)
         .await?
-    } else if let Some(existing) = find_user_by_email(email).await? {
-        if existing.password_hash.is_some() {
-            return Ok(Login::PasswordAccount);
-        }
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(r#"UPDATE "User" SET "githubId" = $1, "githubUsername" = $2, lastlogin = now() WHERE id = $3 RETURNING {USER_COLS}"#)))
-            .bind(gh.id.to_string()).bind(&gh.login).bind(&existing.id).fetch_one(&mut *tx).await?
+    } else if find_user_by_email(email).await?.is_some() {
+        return Ok(Login::AccountExists);
     } else {
         sqlx::query_as(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "User" (id, email, "githubId", "githubUsername", "apiKey", lastlogin) VALUES ($1, $2, $3, $4, $5, now()) RETURNING {USER_COLS}"#)))
             .bind(new_id()).bind(email).bind(gh.id.to_string()).bind(&gh.login).bind(uuid::Uuid::new_v4().to_string())
@@ -236,7 +232,7 @@ pub async fn callback(cx: &Cx) -> Result<Response> {
         .await
         .map_err(|e| failure(e.to_string()))?
     {
-        Login::PasswordAccount => Ok(redirect("/login?error=account_exists_use_password")),
+        Login::AccountExists => Ok(redirect("/login?error=account_exists_use_password")),
         Login::Ok(user) => {
             set_session(cx, &user, SameSite::Lax).await?;
             Ok(no_store(redirect("/")))
