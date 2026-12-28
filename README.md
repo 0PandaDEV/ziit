@@ -18,7 +18,7 @@
 
 <br>
 
-[![Better Stack Badge](https://uptime.betterstack.com/status-badges/v3/monitor/1ym1e.svg)](https://status.ziit.app)
+[![uptime](https://uppies.pandadev.net/s/ziit/monitors/20/88x31.png?label=ziit&amp;show=bars)](https://status.ziit.app)
 ![ziit](https://ziit.app/api/public/badge/cm98il90n0000o52c3my0bf5p/ziit)
 
 > [!IMPORTANT]
