@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/0pandadev/ziit:v1.3.5
+    image: ghcr.io/0pandadev/ziit:v1.3.6
     ports:
       - "3000:3000"
     environment:
